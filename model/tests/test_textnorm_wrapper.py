@@ -1,6 +1,7 @@
 """Text normalization through the Rust extension (zyphra_textnorm): line breaks, pronunciation groups and
 the per-language fixes. Expected strings are the outputs of the pre-port reference pipeline (the oracle of
-github.com/Zyphra/zyphra-textnorm)."""
+github.com/Zyphra/zyphra-textnorm), except where the pre-pass (on by default since zyphra-textnorm 0.3.0) rewrites
+them: look-alike characters folded, German years and ordinal dates read as spoken."""
 
 import pytest
 import zyphra_textnorm
@@ -46,7 +47,7 @@ def tn():
 @pytest.mark.parametrize(
     "text,expected",
     [
-        ("spend less.\n\nHunt’s Tolan is called Harper.", "spend less. Hunt’s Tolan is called Harper."),
+        ("spend less.\n\nHunt’s Tolan is called Harper.", "spend less. Hunt's Tolan is called Harper."),
         ("Really?\nYes.", "Really? Yes."),
         ("It costs $5.\nNext day.", "It costs five dollars. Next day."),
         ("We are open 24/7.", "We are open twenty four seven."),
@@ -68,7 +69,7 @@ def test_english_end_to_end(tn, text, expected):
         ("pt_br", "Custa 10%. Depois 20%, talvez.", "Custa dez por cento. Depois vinte por cento, talvez."),
         ("pt_br", "Página 3 (de 10).", "Página três (de dez)."),
         ("pt_br", "Ele chegou às 9h.", "Ele chegou às nove horas."),
-        ("de", "Seit 1990. Danach nichts.", "Seit ein tausend neun hundert neunzig. Danach nichts."),
+        ("de", "Seit 1990. Danach nichts.", "Seit neunzehnhundertneunzig. Danach nichts."),
         ("nl", "Ik heb 5 katten.\nJa.", "Ik heb vijf katten. Ja."),
         ("no", "Det koster 5 kroner.\nNeste.", "Det koster fem kroner. Neste."),
         ("ar", "لدي 3 كتب.", "لدي ثلاثة كتب."),
@@ -81,7 +82,7 @@ def test_other_languages_end_to_end(tn, language, text, expected):
 
 
 def test_german_ordinal_dates_keep_the_ordinal(tn):
-    assert tn.normalize("Am 3. Oktober war es kalt.", "de").startswith("Am dritter oktober")
+    assert tn.normalize("Am 3. Oktober war es kalt.", "de") == "Am dritten Oktober war es kalt."
 
 
 def test_phoneme_groups_are_kept_as_typed_and_the_text_between_normalized(tn):
