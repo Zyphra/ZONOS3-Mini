@@ -20,6 +20,42 @@ import spaces  # noqa: I001  (ZeroGPU: must be imported before torch)
 
 import subprocess
 import sys
+import threading
+
+from huggingface_hub import snapshot_download
+
+# Every weight file the startup below resolves (zonos3.utils.release: the LM folder, the codec and its keep2_plain head,
+# the speaker encoder, the dual codec's teacher; Qwen3-ASR; FuseAlign), downloaded into the HF cache by a background
+# thread from the first second, so the ~16 GB arrive while the imports, the qwen-asr install and the model building run.
+# The startup's own hf_hub_download / snapshot_download calls wait on the cache's per-file locks, then find the files;
+# one missing here is just fetched there. (Preloading them into the image instead, preload_from_hub, started slower:
+# the bigger image took longer to start than the CDN takes to serve them.)
+PREFETCH = (
+    (
+        "Zyphra/ZONOS3-Mini",
+        [
+            "lm/zonos3_mini/*",
+            "lm/zonos3_mini/**",
+            "autoencoder/generator.pt",
+            "autoencoder/heads/keep2_plain/*",
+            "speaker_encoders/ownmect_s2/ckpt_0037.pth",
+            "autoencoder/teacher/*",
+        ],
+    ),
+    ("Qwen/Qwen3-ASR-1.7B", None),
+    ("Zyphra/fusealign", ["fusealign-multilingual-cjkft-step2500.safetensors"]),
+)
+
+
+def _prefetch() -> None:
+    for repo_id, patterns in PREFETCH:
+        try:
+            snapshot_download(repo_id, allow_patterns=patterns, max_workers=16)
+        except Exception as exc:  # the startup fetches whatever is missing itself
+            print(f"[prefetch] {repo_id}: {exc!r}", file=sys.stderr, flush=True)
+
+
+threading.Thread(target=_prefetch, name="prefetch", daemon=True).start()
 
 # qwen-asr pins transformers==4.57.6, which the Space's pins (4.57.3, ZONOS3's lock) exclude; it runs on 4.57.3, so it
 # is installed without its dependencies (its runtime ones are in requirements.txt) before anything imports it.
