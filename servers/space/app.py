@@ -44,6 +44,7 @@ from fusealign_hub.aligner import CHECKPOINT_FILE as FUSEALIGN_CHECKPOINT
 from fusealign_hub.aligner import HF_REPO as FUSEALIGN_REPO
 from gradio.context import LocalContext
 from qwen_asr.inference.utils import SUPPORTED_LANGUAGES
+from spaces.zero.errors import ZeroGPUException
 from zonos3.generation import SAMPLE_RATE
 from zonos3.models.accent_format import load_adapter
 from zonos3.models.text_extra import TextExtraRows
@@ -515,10 +516,29 @@ def gpu_session(seconds: int) -> int:
     return served
 
 
+def zerogpu_title(exc: BaseException) -> str | None:
+    """The title of a ZeroGPU refusal or loss (quota, duration, queue, worker): spaces >= 0.52 raises its own
+    ZeroGPUException, older versions a gr.Error; None for any other exception."""
+    if isinstance(exc, ZeroGPUException):
+        return exc.detail["title"]
+    return exc.title if isinstance(exc, gr.Error) else None
+
+
+def zerogpu_http(exc: BaseException) -> HTTPException | None:
+    """A ZeroGPU refusal as the visitor's HTTP error: 429 when a quota ran out, 503 otherwise (None: not one)."""
+    if (title := zerogpu_title(exc)) is None:
+        return None
+    status = 429 if title.startswith(("ZeroGPU quota", "ZeroGPU pending credits")) else 503
+    return HTTPException(status_code=status, detail=str(exc.message if isinstance(exc, gr.Error) else exc))
+
+
 @dataclass
 class Take:
     body: dict
     request: Request
+    # The submitting request's context: spaces' ZeroGPUMiddleware put the visitor's headers (their X-IP-Token) in it,
+    # which is where ZeroGPU (spaces >= 0.52) reads them when a session opens.
+    context: contextvars.Context = field(default_factory=contextvars.copy_context)
     # (kind, payload) as the session sends them, then "end" / "invalid" / "error"; "skipped" when the client left
     # before the take ran, "failed" (payload: the exception) when no session could run it
     out: asyncio.Queue = field(default_factory=asyncio.Queue)
@@ -557,7 +577,7 @@ class GpuSessions:
                 continue
             if self.open() and self.seconds >= SESSION_SECONDS and self.left() < RENEW_SECONDS:
                 await self.close()
-                self.start(take.request, SESSION_SECONDS)
+                self.start(take, SESSION_SECONDS)
 
     def open(self) -> bool:
         return self.session is not None and not self.session.done()
@@ -581,7 +601,7 @@ class GpuSessions:
         # the pipe for the next one
         for _ in range(3):
             if not self.open():
-                self.start(take.request, seconds)
+                self.start(take, seconds)
             if sender is None:
                 sender = asyncio.create_task(asyncio.to_thread(TAKE_TX.send, (self.ids, take.body)))
             done = await self.pump(self.ids, take.out)
@@ -592,7 +612,7 @@ class GpuSessions:
                     take.out.put_nowait(("error", "the GPU session ended mid-take"))
                 return
             if (exc := self.session.exception()) is not None:
-                if seconds > CAPPED_SESSION_SECONDS and isinstance(exc, gr.Error) and exc.title == "ZeroGPU illegal duration":
+                if seconds > CAPPED_SESSION_SECONDS and zerogpu_title(exc) == "ZeroGPU illegal duration":
                     seconds = CAPPED_SESSION_SECONDS
                     continue
                 await self.drain(sender)
@@ -600,10 +620,11 @@ class GpuSessions:
         await self.drain(sender)
         raise RuntimeError("the GPU session ended without running the take")
 
-    def start(self, request: Request, seconds: int) -> None:
-        """A session on behalf of ``request``'s visitor (ZeroGPU reads the X-IP-Token from Gradio's request context)."""
-        context = contextvars.Context()
-        context.run(LocalContext.request.set, gr.Request(request=request))
+    def start(self, take: Take, seconds: int) -> None:
+        """A session on behalf of ``take``'s visitor: in its request's context, where ZeroGPU reads their X-IP-Token
+        (spaces >= 0.52: its middleware's context; before: Gradio's request context, set here too)."""
+        context = take.context.copy()
+        context.run(LocalContext.request.set, gr.Request(request=take.request))
         self.session = asyncio.create_task(asyncio.to_thread(gpu_session, seconds), context=context)
         self.session.add_done_callback(
             lambda s: print(f"[gpu] session closed: {s.exception() or s.result()} take(s)", flush=True)
@@ -649,7 +670,7 @@ async def edit_call(request: Request, op: str, **args):
     if kind == "skipped":
         raise RuntimeError("the client left before the edit ran")
     if kind == "failed":
-        raise payload
+        raise zerogpu_http(payload) or payload
     raise (ValueError if kind == "invalid" else RuntimeError)(payload)
 
 
@@ -919,10 +940,7 @@ async def generate(
     if kind == "skipped":
         return Response(status_code=499)  # the studio replaced this take while it waited for the GPU
     if kind == "failed":
-        if isinstance(payload, gr.Error):  # ZeroGPU refused or lost the session (quota, queue, worker)
-            status = 429 if payload.title.startswith("ZeroGPU quota") else 503
-            raise HTTPException(status_code=status, detail=payload.message) from payload
-        raise payload
+        raise zerogpu_http(payload) or payload
     if kind != "start":
         raise HTTPException(status_code=400 if kind == "invalid" else 500, detail=payload)
     seed, reading = payload
