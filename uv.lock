@@ -3583,7 +3583,7 @@ requires-dist = [
     { name = "torch" },
     { name = "torchaudio", specifier = "==2.9.1" },
     { name = "transformers", specifier = ">=4.56.0,<=4.57.3" },
-    { name = "zyphra-textnorm", specifier = "==0.3.1" },
+    { name = "zyphra-textnorm", specifier = "==0.3.2" },
 ]
 
 [[package]]
@@ -3740,14 +3740,14 @@ requires-dist = [
 
 [[package]]
 name = "zyphra-textnorm"
-version = "0.3.1"
+version = "0.3.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/90/02/0d90815e5e5fe008eac8cdd5c4b7df3d4f121ffa55cb8d7e055275055bb0/zyphra_textnorm-0.3.1.tar.gz", hash = "sha256:f3d14af5e2d048dcd7ff805fd08fbf914733e97e53ce015d9779a8e7ddb5d000", size = 2725254, upload-time = "2026-11-16T22:53:22.468Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/37/4b/ea9304e17554b1b2d91219aa25f16758fcccfa1ff1036f3fe6f874624100/zyphra_textnorm-0.3.2.tar.gz", hash = "sha256:7927b628e175b6f94f7b1492ff6c7f0a0f3902b97e7ed638ca7f7ec4cf225694", size = 2839932, upload-time = "2026-12-03T15:30:54.186Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c1/7c/765997822af2e444a2610bb53bb48cd7ff4358762a5d94b6f50eb1bf9e7a/zyphra_textnorm-0.3.1-cp39-abi3-macosx_10_12_x86_64.whl", hash = "sha256:dbffde78b4c1ce71b16c5b5530d0dbf9d69dffdec9bf64d111b595ae61ba6be1", size = 9081724, upload-time = "2026-11-16T22:53:07.974Z" },
-    { url = "https://files.pythonhosted.org/packages/e0/42/9d2c9c392730609ee27c0d16a2f58bfbb99b7eb6ed741188080bf544d0b7/zyphra_textnorm-0.3.1-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:4ad446d10c57ad5b9b6a91dccc4651775e36af31b4512f906226963a15186484", size = 8672023, upload-time = "2026-11-16T22:53:10.293Z" },
-    { url = "https://files.pythonhosted.org/packages/f9/2b/e624988e11162e0080e647599ce9abefe270717a14596d76975652128729/zyphra_textnorm-0.3.1-cp39-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:a8f9944eb0482c2eb810c77cb74da791c593c89e476a52d8a233d40f569ff717", size = 9112103, upload-time = "2026-11-16T22:53:12.649Z" },
-    { url = "https://files.pythonhosted.org/packages/0b/df/ade0e21347c4470778550b7f73e189276d55da155e2737cab9263d385d95/zyphra_textnorm-0.3.1-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:e7e214af1deda8685039fc7aaef9f6b82dc3b1794384e866756cf7e806ead5a3", size = 9579073, upload-time = "2026-11-16T22:53:15.085Z" },
-    { url = "https://files.pythonhosted.org/packages/78/a0/f2f6f4d437ce065e5dbdef7b8a263708b3a1bf6b5c8e626cb31dd90e4954/zyphra_textnorm-0.3.1-cp39-abi3-win_amd64.whl", hash = "sha256:02fc43e10d910e348542800dbf08ad668810611049056d0b8974f068e7018e8f", size = 9199604, upload-time = "2026-11-16T22:53:17.602Z" },
-    { url = "https://files.pythonhosted.org/packages/c4/5f/5846be50c883a7584a0df4efdebb20215ea71cbe64b5b4d2207927f340f8/zyphra_textnorm-0.3.1-cp39-abi3-win_arm64.whl", hash = "sha256:15d52a5e63684f69c7a318353d6e4079973d862753ca696b4593efb0e1fe1e27", size = 8449666, upload-time = "2026-11-16T22:53:20.076Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/0c/59c063f0abf89c0144a99951689031d5a9523067b9da5b41d4cbf9e5fe00/zyphra_textnorm-0.3.2-cp39-abi3-macosx_10_12_x86_64.whl", hash = "sha256:5e2a8aaf5a51188b0b24ad0c007d0a41a436462ff807aadd87df8ced1bdcfaea", size = 10231943, upload-time = "2026-12-03T15:30:39.992Z" },
+    { url = "https://files.pythonhosted.org/packages/24/2a/e22c6add6bc4de9de7afa65c047682023d46d4a3298582f96ce499298ed9/zyphra_textnorm-0.3.2-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:673efb6eb8093c45d3219cb5bd2f71aff7fa8edc0d944c6176b3c6c1a1f85ab8", size = 9777597, upload-time = "2026-12-03T15:30:42.581Z" },
+    { url = "https://files.pythonhosted.org/packages/86/f1/315b3e550635d20a4cd7f90d3ed5498446e414f8c39f546b625f1e12217a/zyphra_textnorm-0.3.2-cp39-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:b7c63ab5c2c2554f3db7e37c803b438309036ca4e028ba1164ffe4db8050e9ce", size = 10218308, upload-time = "2026-12-03T15:30:44.587Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/0a/3aca523a5eb743536ec7f751cdc4285b53fb4dfc19c2f11bd0461bff56e1/zyphra_textnorm-0.3.2-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:b28a806aa42cf96cf7041df0b92cfaffe666fc2f72ef4765488b4033e00c105a", size = 10816567, upload-time = "2026-12-03T15:30:47.16Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/40/b512b7d5327aebb3fbcb6bdcfa32b8390d9ec1bad4171fdf432a8cc08a7d/zyphra_textnorm-0.3.2-cp39-abi3-win_amd64.whl", hash = "sha256:4e4474f453731a4fb16091abe7e625986a3b6f6070e3134fd5e178c42639ed46", size = 10129916, upload-time = "2026-12-03T15:30:49.646Z" },
+    { url = "https://files.pythonhosted.org/packages/81/67/7af2d13fef71c72ec798ff5ce2ee9d2009b876779ad42a1655dade904770/zyphra_textnorm-0.3.2-cp39-abi3-win_arm64.whl", hash = "sha256:27560bac71bd35c364e1caf2348b1d94ff17186260c930e788ca7eaafb305f73", size = 9223201, upload-time = "2026-12-03T15:30:52.358Z" },
 ]
