@@ -1,0 +1,89 @@
+diff --git a/src/ggml-sycl/fattn-onednn.cpp b/src/ggml-sycl/fattn-onednn.cpp
+index 6e030940..369cadab 100644
+--- a/src/ggml-sycl/fattn-onednn.cpp
++++ b/src/ggml-sycl/fattn-onednn.cpp
+@@ -1,4 +1,5 @@
+ #include <array>
++#include <atomic>
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
+@@ -11,6 +12,27 @@
+ #include "fattn-tile.hpp"
+ #include "convert.hpp"
+ 
++#if GGML_SYCL_DNNL
++// Latched per device: set once a oneDNN SDPA execute throws, so dispatch stops selecting the
++// oneDNN path for that device instead of re-throwing the same exception (and re-logging it) on
++// every attention call for the life of the process. A partition that compiles but cannot execute
++// on a device never starts working, so retrying it is pure cost; build_sdpa() already memoises the
++// compile-time failures the same way.
++static std::atomic<bool> g_ggml_sycl_fa_onednn_failed[GGML_SYCL_MAX_DEVICES] = {};
++
++bool ggml_sycl_flash_attn_ext_onednn_failed(int device) {
++    if (device < 0 || device >= GGML_SYCL_MAX_DEVICES) {
++        return false;
++    }
++    return g_ggml_sycl_fa_onednn_failed[device].load(std::memory_order_relaxed);
++}
++#else
++bool ggml_sycl_flash_attn_ext_onednn_failed(int device) {
++    GGML_UNUSED(device);
++    return false;
++}
++#endif
++
+ // set minimum query length to treat as prefill (32)
+ #define GGML_SYCL_FA_ONEDNN_MIN_Q 32
+ 
+@@ -446,8 +468,11 @@ void ggml_sycl_flash_attn_ext_onednn(ggml_backend_sycl_context & ctx, ggml_tenso
+     }
+ }
+ catch (const std::exception & e) {
+-    // any oneDNN/SYCL failure is non-fatal: fall back to the existing kernel (strictly additive).
+-    GGML_LOG_WARN("%s: oneDNN SDPA failed (%s); falling back to TILE kernel\n", __func__, e.what());
++    // any oneDNN/SYCL failure is non-fatal: warn once per device, stop selecting oneDNN there, and
++    // run the existing kernel instead (strictly additive).
++    if (!g_ggml_sycl_fa_onednn_failed[ctx.device].exchange(true)) {
++        GGML_LOG_WARN("%s: oneDNN SDPA failed (%s); falling back to TILE kernel\n", __func__, e.what());
++    }
+     ggml_sycl_flash_attn_ext_tile(ctx, dst);
+ }
+ 
+diff --git a/src/ggml-sycl/fattn-onednn.hpp b/src/ggml-sycl/fattn-onednn.hpp
+index 9669d1bd..90ece6e9 100644
+--- a/src/ggml-sycl/fattn-onednn.hpp
++++ b/src/ggml-sycl/fattn-onednn.hpp
+@@ -7,6 +7,10 @@
+ // (f16 KV, no softcap/ALiBi, single stream, tuned head_dim, prefill-sized q.)
+ bool ggml_sycl_flash_attn_ext_onednn_supported(const ggml_tensor * dst, bool use_shape_limit = true);
+ 
++// True once a oneDNN SDPA execute has thrown on this device. Dispatch stops selecting the oneDNN
++// path there, so a partition that compiles but cannot execute is paid once instead of per call.
++bool ggml_sycl_flash_attn_ext_onednn_failed(int device);
++
+ // True when the oneDNN path binds an F16 KV cache in place instead of staging a dense copy of
+ // it. Depends only on the types and strides of K and V, so the answer holds for every call.
+ bool ggml_sycl_fattn_onednn_binds_kv(const ggml_tensor * K, const ggml_tensor * V);
+diff --git a/src/ggml-sycl/fattn.cpp b/src/ggml-sycl/fattn.cpp
+index 8bd946e0..c9a7ad95 100644
+--- a/src/ggml-sycl/fattn.cpp
++++ b/src/ggml-sycl/fattn.cpp
+@@ -133,6 +133,7 @@ static best_fattn_kernel ggml_sycl_get_best_fattn_kernel(const int device, const
+     // ONEDNN requires min 32 query tokens — short-circuit decode to avoid
+     // calling _supported() on every decode FA call.
+     if (Q->ne[1] >= 32
++        && !ggml_sycl_flash_attn_ext_onednn_failed(device)
+         && ggml_sycl_flash_attn_ext_onednn_supported(dst)) {
+         return BEST_FATTN_KERNEL_ONEDNN;
+     }
+@@ -252,7 +253,8 @@ static best_fattn_kernel ggml_sycl_get_best_fattn_kernel(const int device, const
+ 
+     // Fused-XMX path: oneDNN Graph SDPA (flash attention). Strictly
+     // additive -- taken only when statically supported, otherwise falls through to VEC/TILE below.
+-    if (ggml_sycl_flash_attn_ext_onednn_supported(dst)) {
++    if (!ggml_sycl_flash_attn_ext_onednn_failed(device)
++        && ggml_sycl_flash_attn_ext_onednn_supported(dst)) {
+         return BEST_FATTN_KERNEL_ONEDNN;
+     }
+ 

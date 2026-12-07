@@ -92,6 +92,26 @@ and the zonos3 CUDA captures before relying on them.
   codegen: reference codes for all three default voices (F32 and Q8_0) are
   byte-identical to the 0.15.1 build. `test-backend-ops -o ROPE,ROPE_BACK -b MTL0`
   passes (470/404).
+- `sycl-onednn-fa-memoize-fast-fail.patch` — **VERIFIED on an Intel Arc iGPU**
+  (`ONEAPI_DEVICE_SELECTOR=level_zero:1`, SYCL, oneDNN 2026.1). On such a device
+  the oneDNN SDPA primitive compiles but cannot execute: `execute()` throws
+  `could not execute sdpa primitive with sycl runtime`, which the
+  function-try-block in `ggml_sycl_flash_attn_ext_onednn` catches and falls back
+  to `TILE`. `build_sdpa()` memoises *compile* failures, but an execute failure is
+  raised outside the partition's reach, so every later attention call re-selects
+  the same dead partition and re-throws it — 523 warnings over three requests on
+  the 97-byte reference line, which buried the rest of the journal. The patch adds
+  a per-device `std::atomic<bool>` latch: warn once, then stop selecting oneDNN on
+  that device, with the gates in `ggml_sycl_get_best_fattn_kernel`. Upstream
+  llama.cpp fixed this the same way in #31138 (in ggml from v1.0.0; this pin is
+  v0.27.0). Effect on that line (~6.9 s of audio): ~174 journal lines per request
+  become ~1 per process, wall clock unchanged within the ±1 s run-to-run noise,
+  audio length unchanged (611564 B). The latch is per device, not per partition,
+  so on a device where most but not all shapes execute (79 of 993 attention calls
+  on an Arc Pro B70) the minority that `TILE`-free also fall back and the waveform
+  is not bit-identical to the unpatched build — the same trade-off upstream took.
+  Not exercised by `test-backend-ops`: only the dispatch selection changes, the
+  kernels themselves are untouched.
 
 Dropped at the v0.27 bump (fixed upstream): `conv-transpose-1d-fix` (upstream
 CUDA kernel is O(L·K); it sums in a different order, so CUDA decoder output may
