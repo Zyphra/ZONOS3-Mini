@@ -58,7 +58,7 @@ class Job:
         return 2 if self.plan.twin is not None else 1
 
 
-@dataclass
+@dataclass(eq=False)  # list.remove must match by identity without comparing tensor fields.
 class _Active:
     """A running job's generation state (one attempt; a LACI rollback resets it in place)."""
 
