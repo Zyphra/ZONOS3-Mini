@@ -6,7 +6,6 @@
 #include "zac-encoder.h"
 #include "zonos3-text.h"
 
-#define POCKETFFT_NO_MULTITHREADING
 #include "pocketfft_hdronly.hpp"
 
 #include "compat.h"
@@ -23,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -45,22 +45,41 @@ ggml_tensor * zac_model::get(const std::string & n) const {
     return it->second;
 }
 
+int zac_default_threads() {
+    const char * th = getenv("ZAC_THREADS");
+    if (th && *th) {
+        const int parsed = atoi(th);
+        if (parsed > 0) return parsed;
+    }
+    const unsigned hw = std::thread::hardware_concurrency();
+    return (int) std::clamp(hw ? hw : 4u, 1u, 64u);
+}
+
+static bool zac_allow_tf32() {
+    const char * v = getenv("ZAC_ALLOW_TF32");
+    if (!v || !*v) return false;
+    return strcmp(v, "1") == 0 || strcmp(v, "true") == 0 || strcmp(v, "TRUE") == 0 ||
+           strcmp(v, "yes") == 0 || strcmp(v, "YES") == 0 || strcmp(v, "on") == 0 || strcmp(v, "ON") == 0;
+}
+
 // Creates the backend for `dev`; on CPU also the ZAC_THREADS setting and the BLAS offload.
 static bool zac_init_backend(zac_model & m, ggml_backend_dev_t dev) {
     // F16 weight storage does not authorize narrowing F32 decoder activations.
-    // Match the codec's full-precision accumulation before CUDA creates handles.
+    // Match the codec's full-precision accumulation before CUDA creates handles,
+    // unless the caller explicitly opts into TF32 via ZAC_ALLOW_TF32=1 / --zac-allow-tf32.
+    const char * tf32_override = zac_allow_tf32() ? "1" : "0";
 #ifdef _WIN32
-    _putenv_s("NVIDIA_TF32_OVERRIDE", "0");
+    _putenv_s("NVIDIA_TF32_OVERRIDE", tf32_override);
 #else
-    setenv("NVIDIA_TF32_OVERRIDE", "0", 1);
+    setenv("NVIDIA_TF32_OVERRIDE", tf32_override, 1);
 #endif
     m.backend = ggml_backend_dev_init(dev, nullptr);
     if (!m.backend) return false;
     m.buft = ggml_backend_dev_buffer_type(dev);
     m.is_gpu = zonos3_backend_is_gpu(dev);
+    m.n_threads = zac_default_threads();
     if (!m.is_gpu) {
-        const char * th = getenv("ZAC_THREADS");
-        if (th) ggml_backend_cpu_set_n_threads(m.backend, std::max(1, atoi(th)));
+        ggml_backend_cpu_set_n_threads(m.backend, m.n_threads);
         // The decoder convs are large f32 GEMMs; ggml's CPU kernels run them ~4x slower than
         // a BLAS backend such as Accelerate. Offload them when one is built in.
         if (ggml_backend_dev_t accel = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_ACCEL)) {
@@ -1021,34 +1040,72 @@ static void head_push(const zac_model & m, zac_stream & st, const float * y0, co
     if (st.head_frames == 0) head_init(m, st);
     const float * y[2] = {y0, y1};
     const int hop = m.head_hop;
+    const size_t nthreads = (m.n_threads > 1 && n_cols >= 8)
+                                ? std::min<size_t>((size_t) m.n_threads, (size_t) n_cols)
+                                : 1;
     std::vector<float> buf;
     for (int i = 0; i < 2; ++i) {
         const int n = m.n_fft[i], bins = n / 2 + 1;
         const float * win = m.window[i].data();
-        buf.resize((size_t) n);
-        for (int64_t c = 0; c < n_cols; ++c) {
-            const int64_t t = st.head_frames + c;
+        const float inv_n = 1.0f / (float) n;
+        const float max_log_mag = m.max_log_mag;
+        auto synth_frame = [&](int64_t c, float * dst) {
             const float * f = y[i] + (size_t) c * (n + 2);
-            const float *logmag = f, *phase = f + bins;
-            auto mag = [&](int k) { return expf(std::min(logmag[k], m.max_log_mag)); };
-            buf[0] = mag(0) * cosf(phase[0]);
+            const float * logmag = f;
+            const float * phase = f + bins;
+            auto mag = [&](int k) { return expf(std::min(logmag[k], max_log_mag)); };
+            dst[0] = mag(0) * cosf(phase[0]);
             for (int k = 1; k < n / 2; ++k) {
                 const float a = mag(k);
-                buf[2 * k - 1] = a * cosf(phase[k]);
-                buf[2 * k] = a * sinf(phase[k]);
+                dst[2 * k - 1] = a * cosf(phase[k]);
+                dst[2 * k] = a * sinf(phase[k]);
             }
-            buf[n - 1] = mag(n / 2) * cosf(phase[n / 2]);
-            m.irfft[i]->exec(buf.data(), 1.0f / (float) n, false);
-            const size_t need = (size_t) (t * hop + n - st.ola_base[i]);
+            dst[n - 1] = mag(n / 2) * cosf(phase[n / 2]);
+            // Keep each 1D iRFFT single-threaded (nthreads=1) on the read-only plan;
+            // parallelism is across the outer frame loop with no nested threading.
+            m.irfft[i]->exec(dst, inv_n, false);
+        };
+        if (n_cols > 0) {
+            const size_t need = (size_t) ((st.head_frames + n_cols - 1) * hop + n - st.ola_base[i]);
             if (st.ola[i].size() < need) {
                 st.ola[i].resize(need, 0.0f);
                 st.env[i].resize(need, 0.0f);
             }
-            float * ola = st.ola[i].data() + (t * hop - st.ola_base[i]);
-            float * env = st.env[i].data() + (t * hop - st.ola_base[i]);
-            for (int j = 0; j < n; ++j) {
-                ola[j] += win[j] * buf[j];
-                env[j] += win[j] * win[j];
+        }
+        if (nthreads == 1) {
+            buf.resize((size_t) n);
+            for (int64_t c = 0; c < n_cols; ++c) {
+                const int64_t t = st.head_frames + c;
+                synth_frame(c, buf.data());
+                float * ola = st.ola[i].data() + (t * hop - st.ola_base[i]);
+                float * env = st.env[i].data() + (t * hop - st.ola_base[i]);
+                for (int j = 0; j < n; ++j) {
+                    ola[j] += win[j] * buf[j];
+                    env[j] += win[j] * win[j];
+                }
+            }
+        } else {
+            // Parallelize per-frame spectrum synthesis + iRFFT into disjoint per-frame slices,
+            // then reduce overlap-add sequentially in frame order for race-free bit-exact output.
+            buf.resize((size_t) n_cols * (size_t) n);
+            pocketfft::detail::threading::thread_map(nthreads, [&]() {
+                const size_t tid = pocketfft::detail::threading::thread_id();
+                const size_t nt = pocketfft::detail::threading::num_threads();
+                const int64_t c0 = (int64_t) (((size_t) n_cols * tid) / nt);
+                const int64_t c1 = (int64_t) (((size_t) n_cols * (tid + 1)) / nt);
+                for (int64_t c = c0; c < c1; ++c) {
+                    synth_frame(c, buf.data() + (size_t) c * (size_t) n);
+                }
+            });
+            for (int64_t c = 0; c < n_cols; ++c) {
+                const int64_t t = st.head_frames + c;
+                const float * frame = buf.data() + (size_t) c * (size_t) n;
+                float * ola = st.ola[i].data() + (t * hop - st.ola_base[i]);
+                float * env = st.env[i].data() + (t * hop - st.ola_base[i]);
+                for (int j = 0; j < n; ++j) {
+                    ola[j] += win[j] * frame[j];
+                    env[j] += win[j] * win[j];
+                }
             }
         }
     }

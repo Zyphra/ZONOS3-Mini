@@ -32,6 +32,7 @@ struct zac_model {
     ggml_backend_buffer_type_t buft = nullptr;
     ggml_backend_buffer_t buf_w = nullptr;
     bool is_gpu = false;
+    int n_threads = 4; // CPU backend and host iSTFT thread count (ZAC_THREADS or hardware_concurrency)
     bool use_fattn = false;  // MOSS attention via ggml_flash_attn_ext (backend supports it)
     bool use_conv1d = false; // encoder K>1 convs via ggml_conv_1d_implicit (backend supports it)
     // CPU only: matmul offload to an accelerator device (BLAS/Accelerate) when one is built in;
@@ -101,6 +102,10 @@ struct zac_stream {
     zac_stream(zac_stream && o) noexcept;
     zac_stream & operator=(zac_stream && o) noexcept;
 };
+
+// Resolves the ZAC CPU/iSTFT thread count: explicit positive ZAC_THREADS override, else
+// std::thread::hardware_concurrency() clamped to [1, 64] (fallback 4 if hardware_concurrency() == 0).
+int zac_default_threads();
 
 bool zac_load(zac_model & m, const char * path, bool use_gpu);
 void zac_free(zac_model & m);
