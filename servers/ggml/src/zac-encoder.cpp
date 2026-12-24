@@ -1,5 +1,6 @@
 // Frozen acoustic + native SSL semantic dual encoding. No Python/runtime model bridge.
 #include "zac-encoder.h"
+#include "zac.h"
 #include "ssl-encoder.h"
 #include "compat.h"
 #include "backend-device.h"
@@ -332,8 +333,7 @@ bool zac_encoder_load(zac_encoder_model & model, const char * path, bool use_gpu
     m.buft = ggml_backend_dev_buffer_type(dev);
     m.is_gpu = zonos3_backend_is_gpu(dev);
     if (!m.is_gpu) {
-        const char * threads = getenv("ZAC_THREADS");
-        if (threads) ggml_backend_cpu_set_n_threads(m.backend,std::max(1,atoi(threads)));
+        ggml_backend_cpu_set_n_threads(m.backend, zac_default_threads());
     }
     m.ctx_w = ggml_init({(size_t) gguf_get_n_tensors(file)*ggml_tensor_overhead(),nullptr,true});
     std::map<std::string,ggml_tensor *> original;

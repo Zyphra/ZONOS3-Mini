@@ -108,15 +108,15 @@ zonos3_embed_json(${CMAKE_CURRENT_SOURCE_DIR}/../../model/src/zonos3/registries/
     zonos3_generation_json zonos3-generation-json.h)
 target_link_libraries(zonos3 PUBLIC ggml zonos3-text)
 
+find_package(Threads REQUIRED)
 add_library(zonos3-audio STATIC
     src/zac.cpp src/zac-encoder.cpp src/ssl-encoder.cpp src/spk-encoder.cpp src/audio-decode.cpp src/wav.cpp)
 target_include_directories(zonos3-audio PUBLIC src ggml/include PRIVATE vendor)
-target_link_libraries(zonos3-audio PUBLIC ggml zonos3-text)
+target_link_libraries(zonos3-audio PUBLIC ggml zonos3-text Threads::Threads)
 zonos3_use_zac(zonos3-audio)
 
 # --- Pronunciation lexicon (plan 7.9): vendored LMDB 0.9.36 (OpenLDAP libraries/liblmdb, tag LMDB_0.9.36)
 #     and the phonemes.py port. espeak-ng is dlopen'ed at run time (ZONOS3_ESPEAK_NG_LIBRARY), never linked. ---
-find_package(Threads REQUIRED)
 add_library(zonos3-lmdb STATIC vendor/lmdb/mdb.c vendor/lmdb/midl.c)
 target_include_directories(zonos3-lmdb PUBLIC vendor/lmdb)
 target_link_libraries(zonos3-lmdb PUBLIC Threads::Threads)

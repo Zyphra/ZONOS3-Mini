@@ -1,4 +1,5 @@
 // zonos3-cli — GDN FullAttnRes raw-reference synthesis and numerical validation.
+#include "compat.h"
 #include "zonos3.h"
 #include "zonos3-generation.h"
 #include "zonos3-sampler.h"
@@ -71,6 +72,7 @@ static void usage(const char * a0) {
             "    seconds, a linear ramp over S seconds to H x dose (default: the steer.gguf's steer_release, else constant)\n"
             "  --zac <zac.gguf> decodes output (default zac-keep2.gguf next to the backbone; zac.gguf = full-size decoder);\n"
             "    companions auto-discover next to backbone\n"
+            "  --zac-allow-tf32 opt-in to CUDA TF32 for ZAC decoder GEMMs (default off; also ZAC_ALLOW_TF32=1)\n"
             "  --max N --seed N --greedy --recompute\n"
             "  --dump-ids <ids.npy> saves the full teacher-forcing sequence for calibration\n"
             "  --probe-heads <heads.json> alignment probe of the decode steps (a assets/laci_heads/ JSON: its heads, weight 1) over\n"
@@ -713,6 +715,7 @@ int main(int argc, char ** argv) {
         else if (!strcmp(argv[i], "--layers") && i + 1 < argc) n_layer_limit = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--max") && i + 1 < argc) max_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--zac") && i + 1 < argc) zac_path = argv[++i];
+        else if (!strcmp(argv[i], "--zac-allow-tf32")) setenv("ZAC_ALLOW_TF32", "1", 1);
         else if (!strcmp(argv[i], "--reference-codes") && i + 1 < argc) reference_path = argv[++i];
         else if (!strcmp(argv[i], "--clone") && i + 1 < argc) clone_path = argv[++i];
         else if (!strcmp(argv[i], "--zac-encoder") && i + 1 < argc) encoder_path = argv[++i];

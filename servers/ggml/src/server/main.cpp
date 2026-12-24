@@ -65,6 +65,7 @@ void usage(const char * a0) {
             "  --gpu | --cpu       backend (default: gpu on Apple Silicon, cpu elsewhere)\n"
             "  --zac-cpu           run the ZAC decoders on CPU even with --gpu (isolates the backbone graph)\n"
             "  --zac-gpu           run the ZAC decoders on GPU independently of --cpu\n"
+            "  --zac-allow-tf32    opt-in to CUDA TF32 for ZAC decoder GEMMs (default off; also ZAC_ALLOW_TF32=1)\n"
             "  --max N             max frames per request (default %d, ~%ds; shrunk to the slot rows a prompt leaves)\n"
             "  --batch N           continuous-batching width / concurrent syntheses (default 8). A decode-graph\n"
             "                      ladder runs the narrowest width covering the active slots; cache/state memory\n"
@@ -157,6 +158,7 @@ int server_run(int argc, char ** argv, zonos3_server_ctl * ctl) {
         else if (a == "--cpu") s.use_gpu = false;
         else if (a == "--zac-cpu") { zac_cpu = true; zac_gpu = false; }
         else if (a == "--zac-gpu") { zac_cpu = false; zac_gpu = true; }
+        else if (a == "--zac-allow-tf32") setenv("ZAC_ALLOW_TF32", "1", 1);
         else if (a == "--max" && has_value) s.max_frames = atoi(value(i));
         else if (a == "--batch" && has_value) s.batch_slots = std::max(1, atoi(value(i)));
         else if (a == "--zac-threads" && has_value) s.zac_threads = std::max(1, atoi(value(i)));

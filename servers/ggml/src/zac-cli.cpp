@@ -2,8 +2,9 @@
 // Reads <codes>.eos.npy automatically if present: [eos] or [eos, prefill_frames]. The first
 // `skip` frames (--skip-frames, default prefill_frames) are decoded but their audio is dropped.
 //
-//   zac-cli <zac.gguf> <codes.npy> <out.wav> [--eos N] [--skip-frames N] [--headroom-db X] [--gpu|--cpu]
-//   zac-cli --seam <zac.gguf> <codes.npy> [--block N] [--gpu|--cpu]
+//   zac-cli <zac.gguf> <codes.npy> <out.wav> [--eos N] [--skip-frames N] [--headroom-db X] [--gpu|--cpu] [--zac-allow-tf32]
+//   zac-cli --seam <zac.gguf> <codes.npy> [--block N] [--gpu|--cpu] [--zac-allow-tf32]
+#include "compat.h"
 #include "zac.h"
 #include "zonos3-generation.h"
 #include "npy.h"
@@ -39,6 +40,7 @@ static int seam_check(int argc, char ** argv) {
         std::string a = argv[i];
         if (a == "--gpu") use_gpu = true;
         else if (a == "--cpu") use_gpu = false;
+        else if (a == "--zac-allow-tf32") setenv("ZAC_ALLOW_TF32", "1", 1);
         else if (a == "--block" && i + 1 < argc) block = atoi(argv[++i]);
     }
 
@@ -114,8 +116,8 @@ static int seam_check(int argc, char ** argv) {
 int main(int argc, char ** argv) {
     if (argc >= 4 && std::string(argv[1]) == "--seam") return seam_check(argc, argv);
     if (argc < 4) {
-        fprintf(stderr, "usage: %s <zac.gguf> <codes.npy> <out.wav|out.npy> [--eos N] [--skip-frames N] [--headroom-db X] [--gpu|--cpu]\n"
-                        "       %s --seam <zac.gguf> <codes.npy> [--block N] [--gpu|--cpu]\n",
+        fprintf(stderr, "usage: %s <zac.gguf> <codes.npy> <out.wav|out.npy> [--eos N] [--skip-frames N] [--headroom-db X] [--gpu|--cpu] [--zac-allow-tf32]\n"
+                        "       %s --seam <zac.gguf> <codes.npy> [--block N] [--gpu|--cpu] [--zac-allow-tf32]\n",
                 argv[0], argv[0]);
         return 1;
     }
@@ -130,6 +132,7 @@ int main(int argc, char ** argv) {
         std::string a = argv[i];
         if (a == "--gpu") use_gpu = true;
         else if (a == "--cpu") use_gpu = false;
+        else if (a == "--zac-allow-tf32") setenv("ZAC_ALLOW_TF32", "1", 1);
         else if (a == "--eos" && i + 1 < argc) eos_override = atoi(argv[++i]);
         else if (a == "--skip-frames" && i + 1 < argc) skip_override = atoi(argv[++i]);
         else if (a == "--headroom-db" && i + 1 < argc) headroom_db = atof(argv[++i]);
