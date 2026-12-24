@@ -62,7 +62,7 @@ struct gctx {
     std::vector<std::pair<ggml_tensor *, ggml_tensor *>> updates;
     std::vector<ggml_tensor *> * kc = nullptr, * vc = nullptr;
     std::vector<ggml_tensor *> * state = nullptr, * history = nullptr;
-    int n_slots = 1, slot_cap = 0, cache_slot = 0, position = 0;
+    int n_slots = 1, slot_cap = 0, kv_len = 0, cache_slot = 0, position = 0;
     ggml_tensor * active = nullptr, * mask = nullptr, * mask_causal = nullptr;
     ggml_cgraph * gf = nullptr;
     const zonos3_conditioning * cond = nullptr;
@@ -189,8 +189,8 @@ static ggml_tensor * build_probe(gctx & g, ggml_tensor * q4, ggml_tensor * kc, g
     g.probe_acc = g.probe_acc ? ggml_add(ctx, g.probe_acc, acc) : acc;
     if (!io.masked) return out;
 
-    // Masked heads: attention over all of the slot's keys with the text keys outside the window blocked.
-    const int M = io.masked, cap = g.slot_cap;
+    // Masked heads: attention over the slot's active keys with the text keys outside the window blocked.
+    const int M = io.masked, cap = g.kv_len;
     ggml_tensor * qm = ggml_get_rows(ctx, ggml_reshape_2d(ctx, q4, (int64_t) hd_kv * nh, W), io.pm_rows);
     qm = ggml_reshape_4d(ctx, qm, hd_kv, 1, nh, M);
     ggml_tensor * km = ggml_reshape_4d(ctx, ggml_get_rows(ctx, kc, io.pm_kidx), hd_kv, cap, M, nkv);
@@ -251,9 +251,9 @@ static ggml_tensor * build_attention(gctx & g, ggml_tensor * cur, const zonos3_l
             // Each band has a private extra row for idle writes. It is never
             // attended, so an inactive, already-prefilled slot remains intact.
             const size_t band = (size_t) (g.slot_cap + 1) * kc->nb[1];
-            ggml_tensor * k4 = ggml_view_4d(ctx, kc, hd_kv, g.slot_cap, nkv, g.n_slots,
+            ggml_tensor * k4 = ggml_view_4d(ctx, kc, hd_kv, g.kv_len, nkv, g.n_slots,
                                            kc->nb[1], kc->nb[2], band, 0);
-            ggml_tensor * v4 = ggml_view_4d(ctx, vc, hd_kv, g.slot_cap, nkv, g.n_slots,
+            ggml_tensor * v4 = ggml_view_4d(ctx, vc, hd_kv, g.kv_len, nkv, g.n_slots,
                                            vc->nb[1], vc->nb[2], band, 0);
             ggml_tensor * q4 = ggml_reshape_4d(ctx, q, hd, 1, nh, g.n_slots);
             if (hd_kv > hd) q4 = ggml_pad(ctx, q4, hd_kv - hd, 0, 0, 0);
@@ -274,11 +274,11 @@ static ggml_tensor * build_attention(gctx & g, ggml_tensor * cur, const zonos3_l
                 for (int slot = 0; slot < g.n_slots; ++slot) {
                     ggml_tensor * qs = ggml_view_4d(ctx, q4, hd_kv, 1, nh, 1,
                                                    q4->nb[1], q4->nb[2], q4->nb[3], (size_t) slot * q4->nb[3]);
-                    ggml_tensor * ks = ggml_view_4d(ctx, k4, hd_kv, g.slot_cap, nkv, 1,
+                    ggml_tensor * ks = ggml_view_4d(ctx, k4, hd_kv, g.kv_len, nkv, 1,
                                                    k4->nb[1], k4->nb[2], k4->nb[3], (size_t) slot * k4->nb[3]);
-                    ggml_tensor * vs = ggml_view_4d(ctx, v4, hd_kv, g.slot_cap, nkv, 1,
+                    ggml_tensor * vs = ggml_view_4d(ctx, v4, hd_kv, g.kv_len, nkv, 1,
                                                    v4->nb[1], v4->nb[2], v4->nb[3], (size_t) slot * v4->nb[3]);
-                    ggml_tensor * mask = ggml_view_4d(ctx, g.mask, g.slot_cap, 1, 1, 1,
+                    ggml_tensor * mask = ggml_view_4d(ctx, g.mask, g.kv_len, 1, 1, 1,
                                                      g.mask->nb[1], g.mask->nb[2], g.mask->nb[3],
                                                      (size_t) slot * g.mask->nb[3]);
                     attended_slots.push_back(ggml_flash_attn_ext(ctx, qs, ks, vs, mask,
@@ -590,7 +590,7 @@ ggml_tensor * build_graph(gctx & g, int n_layer_limit) {
         }
     }
     if (g.decode) {
-        g.mask = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, g.slot_cap, 1, 1, g.n_slots);
+        g.mask = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, g.kv_len, 1, 1, g.n_slots);
         g.active = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, g.n_slots);
         ggml_set_input(g.mask); ggml_set_input(g.active);
     }
@@ -629,8 +629,8 @@ ggml_tensor * build_graph(gctx & g, int n_layer_limit) {
         io.pr_tpos = input(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, io.lmax, 1, 1, 1));
         if (M) {
             io.pm_rows = input(ggml_new_tensor_1d(ctx, GGML_TYPE_I32, M));
-            io.pm_kidx = input(ggml_new_tensor_2d(ctx, GGML_TYPE_I32, M * g.slot_cap, nkv));
-            io.pm_kpos = input(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, g.slot_cap, 1, 1, 1));
+            io.pm_kidx = input(ggml_new_tensor_2d(ctx, GGML_TYPE_I32, M * g.kv_len, nkv));
+            io.pm_kpos = input(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, g.kv_len, 1, 1, 1));
             io.pm_npast = input(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 1, 1, 1, M));
             io.pm_ts = input(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 1, 1, 1, M));
             io.pm_tl = input(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 1, 1, 1, M));
@@ -961,6 +961,14 @@ static int generate_recompute(const zonos3_model & m, const std::vector<float> &
 
 static int round_up_256(int x) { return ((x + 255) / 256) * 256; }
 
+// Geometric 256-row ladder for active decode KV windows on unfused F32 attention
+// (256, 512, 1024, 2048, ..., clamped to slot_cap).
+static int kv_bucket(int need, int slot_cap) {
+    int b = 256;
+    while (b < need && b < slot_cap) b *= 2;
+    return std::min(b, slot_cap);
+}
+
 // Global (attention) layers that run, in probe order.
 static std::vector<int> attention_layers(const zonos3_model & m) {
     std::vector<int> out;
@@ -969,25 +977,27 @@ static std::vector<int> attention_layers(const zonos3_model & m) {
     return out;
 }
 
-// Decode-graph feature keys: bit 0 = alignment probe, bit 1 = accent adapters, bits 2.. = masked-probe slots.
-constexpr int FEATURE_PROBE = 1, FEATURE_ACCENT = 2;
+// Decode-graph feature keys: bit 0 = alignment probe, bit 1 = accent adapters,
+// bit 2 = hidden-space steering, bits 3.. = masked-probe slots.
+constexpr int FEATURE_PROBE = 1, FEATURE_ACCENT = 2, FEATURE_STEER = 4;
 
-static bool build_decode_graph(zonos3_batch_ctx & bc, const zonos3_model & m, int width,
+static bool build_decode_graph(zonos3_batch_ctx & bc, const zonos3_model & m, int width, int kv_len,
                                zonos3_batch_ctx::dec_graph & dg, int key = 0) {
     dg.width = width;
+    dg.kv_len = kv_len;
     dg.ctx = ggml_init({(size_t) 64 * 1024 * 1024, nullptr, true});
     if (!dg.ctx) return false;
     gctx g; g.m = &m; g.ctx = dg.ctx; g.n = width; g.capture = false;
     g.kc = &bc.k_cache; g.vc = &bc.v_cache;
     g.state = &bc.gdn_state; g.history = &bc.gdn_history;
-    g.decode = true; g.n_slots = width; g.slot_cap = bc.slot_cap;
-    g.steer_sources = bc.steer_sources;
-    if (key) {
+    g.decode = true; g.n_slots = width; g.slot_cap = bc.slot_cap; g.kv_len = kv_len;
+    if (key & FEATURE_STEER) g.steer_sources = bc.steer_sources;
+    if (key & ~FEATURE_STEER) {
         g.io = std::make_shared<zonos3_feature_io>();
         g.io->accent = (key & FEATURE_ACCENT) != 0;
         if (key & FEATURE_PROBE) {
             g.io->lmax = bc.features.probe_max_text;
-            g.io->masked = key >> 2;
+            g.io->masked = key >> 3;
             g.io->attn_layers = attention_layers(m);
         }
     }
@@ -1010,11 +1020,14 @@ static std::vector<int> ladder_widths(int n_slots) {
     return widths;
 }
 
+static void free_dec_graph(zonos3_batch_ctx::dec_graph & dg) {
+    if (dg.galloc) ggml_gallocr_free(dg.galloc);
+    if (dg.ctx) ggml_free(dg.ctx);
+    dg = zonos3_batch_ctx::dec_graph();
+}
+
 static void free_ladder(std::vector<zonos3_batch_ctx::dec_graph> & ladder) {
-    for (auto & dg : ladder) {
-        if (dg.galloc) ggml_gallocr_free(dg.galloc);
-        if (dg.ctx) ggml_free(dg.ctx);
-    }
+    for (auto & dg : ladder) free_dec_graph(dg);
     ladder.clear();
 }
 
@@ -1054,6 +1067,7 @@ bool zonos3_batch_init(zonos3_batch_ctx & bc, const zonos3_model & m, int n_slot
     const bool full_f32 = !m.tensors.empty() && std::all_of(m.tensors.begin(), m.tensors.end(),
         [](const std::pair<const std::string, ggml_tensor *> & weight) { return weight.second->type == GGML_TYPE_F32; });
     const ggml_type kv_type = m.is_gpu && !full_f32 ? GGML_TYPE_F16 : GGML_TYPE_F32;
+    bc.kv_f32 = (kv_type == GGML_TYPE_F32);
     for (int L = 0; L < nl; ++L) {
         if (m.layers[L].is_gdn) {
             bc.gdn_state[L] = ggml_new_tensor_4d(bc.ctx_kv, GGML_TYPE_F32, S, S, H, n_slots);
@@ -1067,9 +1081,10 @@ bool zonos3_batch_init(zonos3_batch_ctx & bc, const zonos3_model & m, int n_slot
     bc.buf_kv = ggml_backend_alloc_ctx_tensors(bc.ctx_kv, m.backend);
     if (!bc.buf_kv) { zonos3_batch_free(bc); return false; }
     ggml_backend_buffer_clear(bc.buf_kv, 0);
+    const int base_kv_len = bc.kv_f32 ? kv_bucket(1, bc.slot_cap) : bc.slot_cap;
     const std::vector<int> widths = ladder_widths(n_slots);
     bc.dec_ladder.resize(widths.size());
-    for (size_t i = 0; i < widths.size(); ++i) if (!build_decode_graph(bc, m, widths[i], bc.dec_ladder[i])) {
+    for (size_t i = 0; i < widths.size(); ++i) if (!build_decode_graph(bc, m, widths[i], base_kv_len, bc.dec_ladder[i])) {
         zonos3_batch_free(bc); return false;
     }
     bc.galloc_prefill = ggml_gallocr_new(m.buft);
@@ -1083,7 +1098,7 @@ bool zonos3_batch_init(zonos3_batch_ctx & bc, const zonos3_model & m, int n_slot
 
 void zonos3_batch_free(zonos3_batch_ctx & bc) {
     free_ladder(bc.dec_ladder);
-    for (auto & variant : bc.dec_variants) free_ladder(variant.ladder);
+    for (auto & variant : bc.dec_variants) free_dec_graph(variant.graph);
     if (bc.galloc_prefill) ggml_gallocr_free(bc.galloc_prefill);
     if (bc.buf_kv) ggml_backend_buffer_free(bc.buf_kv);
     if (bc.ctx_kv) ggml_free(bc.ctx_kv);
@@ -1245,7 +1260,7 @@ static bool probe_ok(const zonos3_batch_ctx & bc, const zonos3_slot & s, const s
 }
 
 // Probe and accent inputs of a feature decode graph. `cols[c]` is the live slot of column c (or null).
-static void set_feature_inputs(const zonos3_batch_ctx & bc, const zonos3_feature_io & io, int width,
+static void set_feature_inputs(const zonos3_batch_ctx & bc, const zonos3_feature_io & io, int width, int kv_len,
                                const std::vector<const zonos3_slot *> & cols) {
     const auto & m = *bc.model;
     if (io.accent) {
@@ -1293,16 +1308,16 @@ static void set_feature_inputs(const zonos3_batch_ctx & bc, const zonos3_feature
     // Unused masked rows repeat the first masked slot: identical inputs, identical writes.
     const int M = io.masked;
     while ((int) masked.size() < M) masked.push_back(masked.front());
-    std::vector<int32_t> rows(M), mkidx((size_t) M * S * nkv);
-    std::vector<float> kpos(S), npast(M), mts(M), mtl(M), flag(nl * M * nh, 0.0f), mlo(nl * M * nh, 0.0f), mhi(nl * M * nh, 0.0f);
-    for (int j = 0; j < S; ++j) kpos[j] = (float) j;
+    std::vector<int32_t> rows(M), mkidx((size_t) M * kv_len * nkv);
+    std::vector<float> kpos(kv_len), npast(M), mts(M), mtl(M), flag(nl * M * nh, 0.0f), mlo(nl * M * nh, 0.0f), mhi(nl * M * nh, 0.0f);
+    for (int j = 0; j < kv_len; ++j) kpos[j] = (float) j;
     for (int i = 0; i < M; ++i) {
         const int c = masked[i];
         const zonos3_slot & s = *cols[c];
         const int len = s.probe.text_len;
         rows[i] = c;
         for (int h = 0; h < nkv; ++h)
-            for (int j = 0; j < S; ++j) mkidx[((size_t) h * M + i) * S + j] = c * (S + 1) + j;
+            for (int j = 0; j < kv_len; ++j) mkidx[((size_t) h * M + i) * kv_len + j] = c * (S + 1) + j;
         npast[i] = (float) s.n_past; mts[i] = (float) s.probe.text_start; mtl[i] = (float) len;
         for (size_t l = 0; l < nl; ++l) std::fill_n(mhi.begin() + (l * M + i) * nh, nh, (float) (len - 1));
         for (const auto & win : s.probe.windows) {
@@ -1327,7 +1342,7 @@ static void set_feature_inputs(const zonos3_batch_ctx & bc, const zonos3_feature
 
 bool zonos3_batch_step(zonos3_batch_ctx & bc, const std::vector<zonos3_slot *> & active) {
     const auto & m = *bc.model;
-    int extent = 0;
+    int extent = 0, max_n_past = 0;
     for (auto * slot : active) if (slot && slot->active && !slot->done) {
         if (slot->index < 0 || slot->index >= bc.n_slots || slot->n_past < 0 ||
             slot->n_past >= bc.slot_cap || slot->n_past >= (int) m.hp.n_ctx_train ||
@@ -1335,12 +1350,17 @@ bool zonos3_batch_step(zonos3_batch_ctx & bc, const std::vector<zonos3_slot *> &
             fprintf(stderr, "zonos3: invalid active decode slot\n"); return false;
         }
         extent = std::max(extent, slot->index + 1);
+        max_n_past = std::max(max_n_past, slot->n_past);
     }
     if (!extent) return true;
     const size_t K = bc.steer_sources.size(), D = m.hp.n_embd;
-    for (auto * slot : active) if (slot && slot->active && !slot->done && !slot->steer.empty() && slot->steer.size() != K * D) {
-        fprintf(stderr, "zonos3: slot steering delta must hold %d sources x %d values\n", (int) K, (int) D);
-        return false;
+    bool any_steer = false;
+    for (auto * slot : active) if (slot && slot->active && !slot->done && !slot->steer.empty()) {
+        if (slot->steer.size() != K * D) {
+            fprintf(stderr, "zonos3: slot steering delta must hold %d sources x %d values\n", (int) K, (int) D);
+            return false;
+        }
+        any_steer = true;
     }
     // Optional features: alignment probe (masked heads), accent adapters.
     const std::vector<int> attn_layers = attention_layers(m);
@@ -1367,52 +1387,56 @@ bool zonos3_batch_step(zonos3_batch_ctx & bc, const std::vector<zonos3_slot *> &
     }
     int masked_rows = 0;
     if (n_masked) for (masked_rows = 1; masked_rows < n_masked; masked_rows *= 2) {}
-    const int key = (n_probe ? FEATURE_PROBE : 0) | (n_accent ? FEATURE_ACCENT : 0) | (masked_rows << 2);
-    const std::vector<zonos3_batch_ctx::dec_graph> * ladder = &bc.dec_ladder;
-    if (key) {
+    const int key = (n_probe ? FEATURE_PROBE : 0) | (n_accent ? FEATURE_ACCENT : 0) |
+                    (any_steer ? FEATURE_STEER : 0) | (masked_rows << 3);
+    const int kv_len = bc.kv_f32 ? kv_bucket(max_n_past + 1, bc.slot_cap) : bc.slot_cap;
+    const zonos3_batch_ctx::dec_graph * dg = &bc.dec_ladder.back();
+    for (const auto & candidate : bc.dec_ladder) if (candidate.width >= extent) { dg = &candidate; break; }
+    const int target_width = dg->width;
+    if (key || kv_len != dg->kv_len) {
         auto variant = std::find_if(bc.dec_variants.begin(), bc.dec_variants.end(),
-                                    [&](const zonos3_batch_ctx::dec_variant & v) { return v.key == key; });
+                                    [&](const zonos3_batch_ctx::dec_variant & v) {
+                                        return v.key == key && v.kv_len == kv_len && v.width == target_width;
+                                    });
         if (variant == bc.dec_variants.end()) {
             zonos3_batch_ctx::dec_variant built;
             built.key = key;
-            const std::vector<int> widths = ladder_widths(bc.n_slots);
-            built.ladder.resize(widths.size());
-            for (size_t i = 0; i < widths.size(); ++i) if (!build_decode_graph(bc, m, widths[i], built.ladder[i], key)) {
-                free_ladder(built.ladder);
-                fprintf(stderr, "zonos3: feature decode graph allocation failed\n");
+            built.kv_len = kv_len;
+            built.width = target_width;
+            if (!build_decode_graph(bc, m, target_width, kv_len, built.graph, key)) {
+                free_dec_graph(built.graph);
+                fprintf(stderr, "zonos3: decode graph allocation failed\n");
                 return false;
             }
             bc.dec_variants.push_back(std::move(built));
             variant = bc.dec_variants.end() - 1;
         }
-        ladder = &variant->ladder;
+        dg = &variant->graph;
     }
-    const auto * dg = &ladder->back();
-    for (const auto & candidate : *ladder) if (candidate.width >= extent) { dg = &candidate; break; }
-    const int width = dg->width, N = bc.n_slots, S = bc.slot_cap;
+    const int width = dg->width, N = bc.n_slots, S = bc.slot_cap, Klen = dg->kv_len;
     const uint16_t zero = ggml_fp32_to_fp16(0), ninf = ggml_fp32_to_fp16(-INFINITY);
     for (int c = 0; c < width; ++c) {
         for (int k = 0; k < bc.W; ++k) bc.h_ids[(size_t) k * N + c] = (int32_t) (k < bc.ncb ? m.hp.audio_pad_id : m.hp.text_vocab);
         bc.h_active[c] = 0; bc.h_pos_rope[c] = 0;
         bc.h_pos_cache[c] = c * (S + 1) + S; // Private idle-write row.
-        uint16_t * mask = bc.h_mask.data() + (size_t) c * S;
-        std::fill(mask, mask + S, ninf); mask[0] = zero;
+        uint16_t * mask = bc.h_mask.data() + (size_t) c * Klen;
+        std::fill(mask, mask + Klen, ninf); mask[0] = zero;
     }
     for (auto * slot : active) if (slot && slot->active && !slot->done) {
         const int c = slot->index;
         for (int k = 0; k < bc.W; ++k) bc.h_ids[(size_t) k * N + c] = slot->next_ids[k];
         bc.h_active[c] = 1; bc.h_pos_rope[c] = slot->n_past;
         bc.h_pos_cache[c] = c * (S + 1) + slot->n_past;
-        uint16_t * mask = bc.h_mask.data() + (size_t) c * S;
+        uint16_t * mask = bc.h_mask.data() + (size_t) c * Klen;
         std::fill(mask, mask + slot->n_past + 1, zero);
     }
     for (int k = 0; k < bc.W; ++k)
         ggml_backend_tensor_set(dg->ids[k], bc.h_ids.data() + (size_t) k * N, 0, (size_t) width * sizeof(int32_t));
     if (dg->pos_rope) ggml_backend_tensor_set(dg->pos_rope, bc.h_pos_rope.data(), 0, (size_t) width * sizeof(int32_t));
     if (dg->pos_cache) ggml_backend_tensor_set(dg->pos_cache, bc.h_pos_cache.data(), 0, (size_t) width * sizeof(int32_t));
-    ggml_backend_tensor_set(dg->mask, bc.h_mask.data(), 0, (size_t) S * width * sizeof(uint16_t));
+    ggml_backend_tensor_set(dg->mask, bc.h_mask.data(), 0, (size_t) Klen * width * sizeof(uint16_t));
     ggml_backend_tensor_set(dg->active, bc.h_active.data(), 0, (size_t) width * sizeof(float));
-    if (K) {
+    if (any_steer) {
         std::fill(bc.h_steer.begin(), bc.h_steer.end(), 0.0f);
         for (auto * slot : active) if (slot && slot->active && !slot->done && !slot->steer.empty())
             for (size_t j = 0; j < K; ++j)
@@ -1420,7 +1444,7 @@ bool zonos3_batch_step(zonos3_batch_ctx & bc, const std::vector<zonos3_slot *> &
         for (size_t j = 0; j < K; ++j)
             ggml_backend_tensor_set(dg->steer[j], bc.h_steer.data() + j * N * D, 0, (size_t) width * D * sizeof(float));
     }
-    if (dg->io) set_feature_inputs(bc, *dg->io, width, cols);
+    if (dg->io) set_feature_inputs(bc, *dg->io, width, Klen, cols);
     if (ggml_backend_graph_compute(m.backend, dg->gf) != GGML_STATUS_SUCCESS) {
         fprintf(stderr, "zonos3: decode computation failed\n");
         return false;

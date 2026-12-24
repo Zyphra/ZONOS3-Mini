@@ -213,12 +213,13 @@ struct zonos3_feature_io;   // graph inputs/outputs of the optional features (zo
 struct zonos3_batch_ctx {
     const zonos3_model * model = nullptr;
     int n_slots = 0, slot_cap = 0, W = 0, ncb = 0, av = 0;
+    bool kv_f32 = false;
     ggml_context * ctx_kv = nullptr;
     ggml_backend_buffer_t buf_kv = nullptr;
     std::vector<ggml_tensor *> k_cache, v_cache;
     std::vector<ggml_tensor *> gdn_state, gdn_history;
     struct dec_graph {
-        int width = 0;
+        int width = 0, kv_len = 0;
         ggml_context * ctx = nullptr;
         ggml_cgraph * gf = nullptr;
         ggml_gallocr_t galloc = nullptr;
@@ -229,9 +230,9 @@ struct zonos3_batch_ctx {
         std::shared_ptr<zonos3_feature_io> io; // probe / accent inputs of a feature graph; null on the plain ladder
     };
     std::vector<dec_graph> dec_ladder;
-    // Feature ladders (alignment probe, masked probe heads, accent adapters), built on first use; `key` encodes the
-    // features and the number of masked-probe rows.
-    struct dec_variant { int key = 0; std::vector<dec_graph> ladder; };
+    // Variant decode graphs (active KV window buckets, steering, alignment probe, masked probe heads,
+    // accent adapters), built lazily per (key, kv_len, width) on first use.
+    struct dec_variant { int key = 0, kv_len = 0, width = 0; dec_graph graph; };
     std::vector<dec_variant> dec_variants;
     ggml_gallocr_t galloc_prefill = nullptr;
     std::vector<int32_t> h_ids, h_pos_rope, h_pos_cache;
