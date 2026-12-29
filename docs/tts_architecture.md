@@ -154,8 +154,8 @@ Activated for middle layers (`moe_start_from_layer` to `num_layers - moe_end_fro
 
 1. **Repetition penalty**: For each request and selected codebook, gather the last `repetition_window` generated tokens from that codebook only and apply `repetition_penalty` to matching logits. `repetition_codebooks=N` applies this to CB0 through CB(N-1), while a negative value means all codebooks. `repetition_window=0` or `repetition_penalty=1.0` disables this path.
 2. **Temperature**: Per-sequence scaling, broadcast over codebooks.
-3. **Top-k**: Single `torch.topk` with `min(top_ks)` across the batch.
-4. **Top-p / Min-p**: Applied to the softmax probabilities using the most restrictive value across the batch; `top_p=0` and `min_p=0` disable them.
+3. **Top-k**: Single `torch.topk` with `max(top_ks)` across the batch; each request is cut at its own k-th value.
+4. **Top-p / Min-p**: Applied to the softmax probabilities with each request's own value; `top_p=0` and `min_p=0` disable them.
 5. **Multinomial sampling**: Per-codebook independently. Supports per-request `torch.Generator` for seeded determinism.
 6. **Output**: `[cb0, ..., cb9, text_vocab]` — audio tokens plus text placeholder.
 
