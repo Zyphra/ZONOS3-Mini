@@ -11,6 +11,7 @@ import io
 import logging
 import os
 import subprocess
+import tempfile
 import wave
 
 import numpy as np
@@ -106,31 +107,34 @@ def _transcode_audio_bytes_to_wav(audio_bytes: bytes) -> bytes:
         raise ValueError("Reference file is empty.")
 
     try:
-        proc = subprocess.run(
-            [
-                "ffmpeg",
-                "-nostdin",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                "pipe:0",
-                "-map",
-                "0:a:0",
-                "-vn",
-                "-ac",
-                "1",
-                "-c:a",
-                "pcm_s16le",
-                "-f",
-                "wav",
-                "pipe:1",
-            ],
-            input=audio_bytes,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
+        # A file, not a pipe: most M4A / MP4 files have their index after the audio, so ffmpeg needs to seek.
+        with tempfile.NamedTemporaryFile(prefix="zonos3-audio-", delete_on_close=False) as tmp:
+            tmp.write(audio_bytes)
+            tmp.close()
+            proc = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    tmp.name,
+                    "-map",
+                    "0:a:0",
+                    "-vn",
+                    "-ac",
+                    "1",
+                    "-c:a",
+                    "pcm_s16le",
+                    "-f",
+                    "wav",
+                    "pipe:1",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
     except FileNotFoundError as exc:
         raise ValueError("Reference file must contain an audio stream supported by ffmpeg.") from exc
 
