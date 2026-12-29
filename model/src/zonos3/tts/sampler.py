@@ -56,28 +56,26 @@ def sample_logits_in_fp32(model_config) -> bool:
     return pattern != "global" or os.environ.get("ZONOS3_SAMPLE_FP32_LOGITS") == "1"
 
 
-def apply_top_p(probs: torch.Tensor, p: float) -> torch.Tensor:
-    """Apply nucleus (top-p) sampling to probabilities."""
-    if p <= 0.0 or p >= 1.0:
-        return probs
+def apply_top_p(probs: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
+    """Apply nucleus (top-p) sampling to probabilities, each row with its own ``p`` (N, 1); a row whose ``p`` is not in
+    (0, 1) is returned unchanged."""
     probs_sort, probs_idx = torch.sort(probs, dim=-1, descending=True)
     probs_sum = torch.cumsum(probs_sort, dim=-1)
     mask = probs_sum - probs_sort > p
     probs_sort = probs_sort.masked_fill(mask, 0.0)
-    probs = probs.scatter(-1, probs_idx, probs_sort)
-    probs = probs / probs.sum(dim=-1, keepdim=True).clamp(min=1e-8)
-    return probs
+    kept = probs.scatter(-1, probs_idx, probs_sort)
+    kept = kept / kept.sum(dim=-1, keepdim=True).clamp(min=1e-8)
+    return torch.where((p > 0.0) & (p < 1.0), kept, probs)
 
 
-def apply_min_p(probs: torch.Tensor, min_p: float) -> torch.Tensor:
-    """Apply min-p filtering to probabilities."""
-    if min_p <= 0.0:
-        return probs
+def apply_min_p(probs: torch.Tensor, min_p: torch.Tensor) -> torch.Tensor:
+    """Apply min-p filtering to probabilities, each row with its own ``min_p`` (N, 1); a row whose ``min_p`` is 0 is
+    returned unchanged."""
     top_probs, _ = probs.max(dim=-1, keepdim=True)
     tokens_to_remove = probs < (min_p * top_probs)
-    probs = probs.masked_fill(tokens_to_remove, 0.0)
-    probs = probs / probs.sum(dim=-1, keepdim=True).clamp(min=1e-8)
-    return probs
+    kept = probs.masked_fill(tokens_to_remove, 0.0)
+    kept = kept / kept.sum(dim=-1, keepdim=True).clamp(min=1e-8)
+    return torch.where(min_p > 0.0, kept, probs)
 
 
 def apply_repetition_penalty(
@@ -196,8 +194,8 @@ def sample_tts(
         stop_bias: Optional (B,) float added to each row's stop-id logit in every
             codebook before the filters (LACI's stop boost once the text is read); None adds nothing.
 
-    The values of temperatures, top_ks, top_ps, min_ps and stop_token_ids pick host-side branches (greedy, the
-    batch's top-k / top-p / min-p, each row's vocabulary width): pass them as CPU tensors and sampling never waits on
+    The values of temperatures, top_ks, top_ps, min_ps and stop_token_ids pick host-side branches (greedy, whether any
+    row uses top-k / top-p / min-p, each row's vocabulary width): pass them as CPU tensors and sampling never waits on
     the GPU (a server can then queue the next step behind it); on the logits' device each read blocks on a copy.
 
     Returns:
@@ -292,25 +290,23 @@ def sample_tts(
         logits = logits / temp_broadcast
         logits_flat = logits.view(B * C, V)
 
-        # Use min top_k across batch for efficient single topk call
-        top_k = int(top_ks.min().item())
-        if 0 < top_k < V:
-            values, _ = torch.topk(logits_flat, top_k, dim=-1)
-            kth = values[..., -1].unsqueeze(-1)
+        def per_codebook(t: torch.Tensor) -> torch.Tensor:  # (B,) -> (B * C, 1): each request's own value
+            return _on_device(t, device).view(B, 1).expand(B, C).reshape(B * C, 1)
+
+        # A single topk call over the batch's largest top_k; each row is cut at its own k-th value (V = no top-k)
+        top_ks = torch.where((top_ks > 0) & (top_ks < V), top_ks, V).long()
+        if bool((top_ks < V).any()):
+            values, _ = torch.topk(logits_flat, int(top_ks.max()), dim=-1)
+            kth = values.gather(-1, per_codebook(top_ks - 1))
             mask = logits_flat < kth
             logits_flat = logits_flat.masked_fill(mask, float("-inf"))
 
         probs = F.softmax(logits_flat, dim=-1)
 
-        # Apply top_p (use max across batch - more restrictive)
-        top_p = float(top_ps.max().item())
-        if 0.0 < top_p < 1.0:
-            probs = apply_top_p(probs, top_p)
-
-        # Apply min_p (use max across batch - more restrictive)
-        min_p = float(min_ps.max().item())
-        if min_p > 0.0:
-            probs = apply_min_p(probs, min_p)
+        if bool(((top_ps > 0.0) & (top_ps < 1.0)).any()):
+            probs = apply_top_p(probs, per_codebook(top_ps))
+        if bool((min_ps > 0.0).any()):
+            probs = apply_min_p(probs, per_codebook(min_ps))
 
         # An aggressive min_p (>1) or top_p can remove every token in a row,
         # leaving an all-zero distribution. torch.multinomial would then raise a
