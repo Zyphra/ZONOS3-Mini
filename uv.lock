@@ -3694,7 +3694,7 @@ requires-dist = [
     { name = "fla-core", specifier = "==0.5.2" },
     { name = "flashinfer-cubin", specifier = "==0.5.3" },
     { name = "flashinfer-jit-cache", url = "https://github.com/flashinfer-ai/flashinfer/releases/download/v0.5.3/flashinfer_jit_cache-0.5.3+cu128-cp39-abi3-manylinux_2_28_x86_64.whl" },
-    { name = "flashinfer-python", specifier = ">=0.5.3" },
+    { name = "flashinfer-python", specifier = "==0.5.3" },
     { name = "msgpack" },
     { name = "ninja", specifier = ">=1.13.0" },
     { name = "nvidia-cutlass-dsl", specifier = "==4.4.2" },
