@@ -25,7 +25,7 @@ dependencies = [
     "apache-tvm-ffi>=0.1.4",
     "nvidia-cutlass-dsl==4.4.2",
     "flashinfer-cubin==0.5.3",
-    "flashinfer-python>=0.5.3",
+    "flashinfer-python==0.5.3",
     "flashinfer-jit-cache",
     "ninja>=1.13.0",
     # Gated DeltaNet kernels (FLA_TILELANG=1), MoE experts and fused norms of the ZONOS3 LM.
